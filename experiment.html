@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Web Game Netcode · Snapshot interpolation</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101822;color:#edf4fb;font:16px/1.55 system-ui,sans-serif}
+main{max-width:880px;margin:auto;padding:clamp(16px,4vw,36px)}
+h1{font-size:clamp(24px,4vw,34px);line-height:1.2;margin:.45em 0}
+p,small{color:#bbccdd}small{font-size:14px}
+header,.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+header{color:#9cb5d1;font-weight:bold;letter-spacing:.09em;font-size:13px}
+button{font:inherit;letter-spacing:normal;cursor:pointer;border:1px solid #52677e;border-radius:8px;background:#1c2a3a;color:inherit;padding:6px 14px}
+button:hover{border-color:#fff}input{accent-color:#53e1c2;cursor:pointer}
+canvas{display:block;width:100%;border-radius:12px;background:#182638;margin:14px 0}
+#play{background:#53e1c2;color:#10212e;min-width:88px;font-weight:bold}
+#frame{flex:1;min-width:90px}output,td{font-variant-numeric:tabular-nums}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin:20px 0}
+.controls input{width:100%;margin:10px 0}.controls output{float:right;color:#53e1c2}
+table{width:100%;border-collapse:collapse;text-align:right;margin:16px 0}
+th,td{border-bottom:1px solid #354659;padding:10px 0 10px 8px}
+th{font-size:14px;color:#c6d4e2}th:first-child{text-align:left;padding-left:0}
+.a{color:#ffc073}.b{color:#53e1c2}.legend{font-size:14px;justify-content:flex-start;gap:20px}
+:lang(en) .ja,html[lang=ja] .en{display:none}
+@media(max-width:500px){th,td,.legend{font-size:12px}.legend{gap:10px}}
+</style>
+<main>
+<header>WEB GAME NETCODE &nbsp; / &nbsp; 01 <button id="language">日本語</button></header>
+<h1><span class="en">How much delay buys smoother motion?</span><span class="ja">何ミリ秒待てば、動きは滑らかになる？</span></h1>
+<p class="en">One airborne target, two ways to display it. Change the buffer and watch the gap to the white ring. This six-second simulation runs offline.</p>
+<p class="ja">空中を移動する相手を2通りの方法で表示します。補間の待ち時間を変えて、実際の位置を示す白い輪との差を比べてください。6秒間のオフラインシミュレーションです。</p>
+<div class="row legend">
+<span>○ <span class="en">Actual position</span><span class="ja">現在位置</span></span>
+<span class="a">■ <span class="en">Latest received</span><span class="ja">最新の受信位置</span></span>
+<span class="b">● <span class="en">Interpolated</span><span class="ja">補間した位置</span></span>
+</div>
+<canvas width="1440" height="360" id="plot" role="img" aria-label="Target and two estimates / 目標の現在位置と2通りの表示位置"></canvas>
+<div class="row"><button id="play"></button><input id="frame" aria-label="Frame / フレーム" type="range" min="0" max="359" value="105"><output id="time"></output></div>
+<div class="controls">
+<label><output id="delayOut"></output><span class="en">One-way delay</span><span class="ja">片道遅延</span><input id="delay" type="range" min="0" max="150" step="5" value="40"></label>
+<label><output id="jitterOut"></output><span class="en">Jitter (±)</span><span class="ja">揺れ（±）</span><input id="jitter" type="range" min="0" max="60" step="5" value="20"></label>
+<label><output id="bufferOut"></output><span class="en">Render delay</span><span class="ja">補間の待ち時間</span><input id="buffer" type="range" min="0" max="250" step="5" value="110"></label>
+</div>
+<div class="row"><label><input id="stall" type="checkbox"> <span class="en">Pause delivery for 180 ms at 2.4 s</span><span class="ja">2.4秒から180 msの受信停止を入れる</span></label>
+<button id="reset"><span class="en">Reset</span><span class="ja">初期値</span></button></div>
+<table>
+<thead><tr><th><span class="en">All 360 frames</span><span class="ja">全360フレーム</span></th>
+<th><span class="en">p95 error</span><span class="ja">位置誤差 p95</span></th>
+<th><span class="en">Max step / frame</span><span class="ja">1フレームの最大移動量</span></th></tr></thead>
+<tbody>
+<tr><th class="a"><span class="en">Latest received</span><span class="ja">最新の受信位置</span></th><td id="error0"></td><td id="step0"></td></tr>
+<tr><th class="b"><span class="en">Interpolated</span><span class="ja">補間した位置</span></th><td id="error1"></td><td id="step1"></td></tr>
+</tbody></table>
+<small class="en">20 updates/s · 60 frames/s · ordered delivery. Error is distance from the target now. A smaller step means a smaller worst jump, even if the view is further behind. Try setting render delay to zero.</small>
+<small class="ja">配信20 Hz、表示60 Hz、順序を保って受信します。誤差は現在位置までの距離です。最大移動量が小さくなっても、相手が過去の位置に見えることがあります。待ち時間を0にすると両方式が一致します。</small>
+</main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const ctx = el('plot').getContext('2d');
+const dist = (p,q) => Math.hypot(p.x-q.x, p.y-q.y);
+function target(ms) {
+  const t = ms / 1000;
+  const u = t % 1.4;
+  return {x:12-Math.abs((8*t)%24-12), y:Math.max(0, 8*u*(1-u))};
+}
+
+// Virtual host time includes 500 ms of warm-up. All controls use milliseconds.
+function simulate(delay, jitter, buffer, stall) {
+  let seed = 42, arrival = 0;
+  const packets = [];
+  for (let t=0; t<6500; t+=50) {
+    seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
+    const noise = jitter * (2*seed/4294967296-1);
+    arrival = Math.max(arrival, t + Math.max(0, delay+noise));
+    if (stall && arrival >= 2900 && arrival < 3080) arrival = 3080;
+    packets.push({t, arrival, ...target(t)});
+  }
+  const frames = [];
+  let last = 0;
+  for (let i=0; i<360; i++) {
+    const now = 500 + i*1000/60;
+    while (packets[last+1]?.arrival <= now) last++;
+    const at = now-buffer;
+    let left = last;
+    while (left>0 && packets[left].t>at) left--;
+    const a = packets[left], b = packets[Math.min(left+1,last)];
+    // Only blend snapshots already received. Hold the latest if the buffer runs out.
+    const f = a===b ? 0 : (at-a.t)/(b.t-a.t);
+    const blend = {x:a.x+f*(b.x-a.x), y:a.y+f*(b.y-a.y)};
+    frames.push({truth:target(now), views:[packets[last],blend]});
+  }
+  return frames;
+}
+
+function metrics(frames,k) {
+  const errors = frames.map(r=>dist(r.truth,r.views[k])).sort((a,b)=>a-b);
+  const steps = frames.slice(1).map((r,i)=>dist(r.views[k],frames[i].views[k]));
+  return [errors[Math.ceil(.95*errors.length)-1],Math.max(...steps)];
+}
+
+let frames, playing=false, epoch=0, raf;
+const ja = () => document.documentElement.lang==='ja';
+function paint() {
+  const i = +el('frame').value, r = frames[i];
+  el('time').textContent = (i/60).toFixed(2)+' s';
+  ctx.clearRect(0,0,1440,360);
+  ctx.strokeStyle='#32465c'; ctx.lineWidth=2; ctx.beginPath();
+  for(let x=60; x<=1380; x+=110){ctx.moveTo(x,30);ctx.lineTo(x,300)}
+  for(let y=80; y<=300; y+=110){ctx.moveTo(60,y);ctx.lineTo(1380,y)}
+  ctx.stroke();
+  ctx.font='25px system-ui';ctx.fillStyle='#adbed0';ctx.textAlign='center';
+  for(let m=0;m<=12;m+=3)ctx.fillText(m+' m',60+m*110,340);
+  const [a,b]=r.views;
+  ctx.fillStyle='#ffc073';ctx.fillRect(60+110*a.x-16,300-110*a.y-16,32,32);
+  ctx.fillStyle='#53e1c2';ctx.beginPath();ctx.arc(60+110*b.x,300-110*b.y,12,0,2*Math.PI);ctx.fill();
+  ctx.strokeStyle='#fff';ctx.lineWidth=5;ctx.beginPath();
+  ctx.arc(60+110*r.truth.x,300-110*r.truth.y,24,0,2*Math.PI);ctx.stroke();
+}
+function update() {
+  const values=['delay','jitter','buffer'].map(id=>{
+    el(id+'Out').textContent=el(id).value+' ms';
+    return +el(id).value;
+  });
+  frames=simulate(...values,el('stall').checked);
+  for (const k of [0,1]) {
+    const [err,step]=metrics(frames,k);
+    el('error'+k).textContent=err.toFixed(3)+' m';
+    el('step'+k).textContent=step.toFixed(3)+' m';
+  }
+  paint();
+}
+function tick(t) {
+  el('frame').value=Math.floor(Math.max(0,t-epoch)*.06)%360;
+  paint();
+  raf=requestAnimationFrame(tick);
+}
+function play(on) {
+  playing=on;
+  cancelAnimationFrame(raf);
+  el('play').textContent=on ? (ja()?'停止':'Pause') : (ja()?'再生':'Play');
+  if(on){epoch=performance.now()-el('frame').value*1000/60;raf=requestAnimationFrame(tick)}
+}
+el('language').onclick=()=>{
+  document.documentElement.lang=ja()?'en':'ja';
+  el('language').textContent=ja()?'English':'日本語';
+  play(playing);
+};
+el('play').onclick=()=>play(!playing);
+el('frame').oninput=()=>{play(false);paint()};
+for(const id of ['delay','jitter','buffer','stall']) el(id).oninput=update;
+el('reset').onclick=()=>{
+  play(false);
+  for(const id of ['delay','jitter','buffer','frame']) el(id).value=el(id).defaultValue;
+  el('stall').checked=false;
+  update();
+};
+if(navigator.language.startsWith('ja')) el('language').click();
+play(false);
+update();
+</script>
+</html>
