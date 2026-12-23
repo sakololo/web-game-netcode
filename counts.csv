@@ -1,0 +1,4 @@
+study,design,method,cases,display_lethal,agreed_lethal,lost,extra,display_nonlethal
+02Q_road,fixed,A,704,274,256,18,78,430
+02Q_road,fixed,C,704,356,340,16,132,348
+02Q_road,fixed,C_head,704,356,308,48,22,348

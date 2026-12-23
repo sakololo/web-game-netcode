@@ -1,16 +1,26 @@
 # Web Game Netcode
 
-[日本語](README.ja.md) · [Run the experiment](#try-it-in-one-minute) · [View source](experiment.html)
+[日本語](README.ja.md) · [Evidence and limitations](EVIDENCE.md) · [Research proposal to OpenAI](PROPOSAL.md)
 
-**How do you keep a fast-moving opponent smooth enough to track and close enough to their real position to aim at?**
+**Can a match host tell what a player aimed at when the last update arrived but the screen did not refresh?**
 
-Web Game Netcode explores multiplayer networking for small browser games. The goal is for two to six players to join through a link and get responsive controls and fair hit detection, without the developer paying for an always-on match server.
+A sniper rises while tracking a target. One extra frame updates the predicted height of the sniper’s eyes without sending a new input. The target pose and aim angle stay the same, yet the ray starts slightly higher and misses the head. In a controlled comparison, this happened in **7 of 80 constructed pairs** with matching recorded inputs and host decisions. Those seven pairs are test cases, not an estimate of how often this happens online.
 
-The first release is a standalone simulation. The longer-term goal is a networking library that works across game engines.
+We want two to six people to open a link and play a responsive game without asking a developer to rent a permanent match server. SKYBREAK, a browser FPS, is our test case. The longer-term goal is a reusable open-source library.
+
+## Three questions behind one shot
+
+| Question | What we observed | Limit |
+| --- | --- | --- |
+| Can everyone return to the same match? | A manual restart prototype resumed all six local 2v2 scenarios. The previous prototype resumed one. | One run per scenario. The host stayed alive. |
+| Does the shot get fired? | In 18 matched local comparisons, ammunition was consumed on 51 of 54 attempts with an optional direct path versus 45 with WebSocket alone. | The direct option was slower in all three path-reversal cases. No hit was required. |
+| Does the decision match the displayed shot? | On 250 simulated cases that looked lethal under both displays, a candidate restored 8 lethal outcomes and lost 24 previously correct ones. | We withheld the rule change. |
+
+The last two studies independently used the manual restart prototype as their baseline. Their combined effect remains unknown. This is an interim research record dated 23 December 2026. The public demo below illustrates one display tradeoff. The private game and its test suite are outside this release.
 
 ## Try it in one minute
 
-Save [experiment.html](experiment.html) using GitHub’s **Download raw file** button, then open it in a browser. It runs offline with no dependencies.
+Save [experiment.html](https://github.com/sakololo/web-game-netcode/blob/main/experiment.html) using GitHub’s **Download raw file** button, then open it in a browser. It runs offline with no dependencies.
 
 1. Press **Play**. The white ring is the target's current position. The orange square jumps to each new update. The green dot interpolates between two updates already received.
 2. Set **Render delay** to zero. Both methods now show the same position.
@@ -29,8 +39,8 @@ The interpolated target takes smaller steps but trails the real one. Add the 180
 
 Both methods replay the same ordered stream at 20 updates/s. The simulation samples 360 frames at 60 Hz after a 500 ms warm-up, with a fixed random seed of 42. The target moves horizontally at 8 m/s, reverses direction and jumps. The p95 value is the 342nd smallest of 360 distances. These measurements describe a synthetic trajectory. They do not measure internet latency or hit rates.
 
-## Research plan
+## Next test
 
-1. **Motion.** Compare fixed and adaptive interpolation during jumps, landings and sudden reversals. Track both position error and frame-to-frame jumps.
-2. **Hit detection.** Replay a shot from both players’ perspectives. Count shots that looked on target but missed, and hits that arrived after the other player reached cover.
-3. **Connections.** Compare hosted WebSockets, direct WebRTC and relays for 1v1, 2v2 and 3v3. Measure connection success, tail latency, bandwidth, host departure and relay costs before choosing a default.
+Compare the transport and display changes separately and together, including a path that becomes slower mid-match. Freeze the rules before evaluation. Count losses on shots shared across displays, report both players’ views, and retain ambiguous cases. [Study design](PROPOSAL.md)
+
+Native-level responsiveness, zero operating cost, safe host migration and competitive fairness remain open goals. A participant still runs the authority. Signaling, relay traffic and distribution may still cost money.
